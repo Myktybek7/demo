@@ -1,136 +1,202 @@
-"""
-Face detection Module
-
-@auther : alisharify
-2023/9/2 - 1402/6/8
-
-"""
-
 
 import time
 import datetime
 from threading import Thread
-
+from playsound import playsound  # для сигнала тревоги
+import smtplib
+from email.message import EmailMessage
 import cv2 as cv
 from deepface import DeepFace
 
-
-global faceMatch
-global FaceData
-global CheckFlag
-
+# ------------------------------
+# Global variables
+# ------------------------------
 CheckFlag = True
-faceMatch = False
-FaceData = None
-sourceImage = cv.imread("./Media/source.png")
-sourceName = "Will Smith"
+faceResults = []  # список найденных лиц
+
+# ------------------------------
+# Database of people
+# ------------------------------
+people = {
+    "Myktybek": cv.imread("./Media/Myktybek.png"),
+    "Aidin": cv.imread("./Media/Aidin1.png"),
+    "Emir" : cv.imread("./Media/Emir.png"),
+}
 
 cap = cv.VideoCapture(0)
 
+# ------------------------------
+# Unknown face timer
+# ------------------------------
+unknown_detected = False
+unknown_start_time = None
 
-def checkFace(frame):
-    """ 
-        This function takes an image frame and 
-        check for the face and compare the face with the source image
-    """
-    global faceMatch
-    global CheckFlag
-    global FaceData
+# ------------------------------
+# Known face timer
+# ------------------------------
+known_face_timer = {}  # словарь: имя → время появления
 
+# ------------------------------
+# Email settings
+# ------------------------------
+EMAIL_ADDRESS = "myktybekabdykaiymov@gmail.com"
+EMAIL_PASSWORD = "xnmn xhnx vvgn rfko"
+TO_EMAIL = "mykysini456@gmail.com"
 
+def send_email_alert(image_path):
+    """Отправка email при обнаружении неизвестного лица"""
+    msg = EmailMessage()
+    msg['Subject'] = 'Alert! Unknown face detected'
+    msg['From'] = EMAIL_ADDRESS
+    msg['To'] = TO_EMAIL
+    msg.set_content('An unknown person was detected. See attached image.')
+
+    # Прикрепляем фото
+    with open(image_path, 'rb') as f:
+        img_data = f.read()
+        msg.add_attachment(img_data, maintype='image', subtype='png', filename=image_path)
+
+    # Отправка через SMTP
     try:
-        FaceData = DeepFace.verify(frame, sourceImage)
-        faceMatch = FaceData['verified'] 
-        FaceData = FaceData["facial_areas"]
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
+            smtp.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+            smtp.send_message(msg)
+        print(f"[EMAIL SENT] Alert email sent with {image_path}")
     except Exception as e:
-        faceMatch = False
+        print(f"[EMAIL ERROR] {e}")
 
+# ------------------------------
+# Function for face recognition
+# ------------------------------
+def checkFaces(frame):
+    """
+    Проверяет кадр на наличие лиц из базы people.
+    """
+    global CheckFlag
+    global faceResults
+
+    tempResults = []
+
+    for name, img in people.items():
+        try:
+            result = DeepFace.verify(frame, img)
+            if result['verified']:
+                # сохраняем имя и координаты лица
+                tempResults.append((name, result['facial_areas']['img1']))
+        except Exception as e:
+            continue
+
+    faceResults = tempResults
     CheckFlag = True
 
-
-# def AnalizyeFace(frame):
-#  Analizye's face motion and race and gender
-#     global Counter
-#     Counter += 1
-#     if Counter  == 60:
-#         Counter = 0
-#         result = DeepFace.analyze(frame)[0]
-#         print(json.dumps(result, indent=1))
-
-        
-
+# ------------------------------
+# FPS calculation
+# ------------------------------
 timer = time.time()
 imageCounter = 0
 FPS = 0
 
+# ------------------------------
+# Main loop
+# ------------------------------
 while cap.isOpened():
-
     ret, frame = cap.read()
     if not ret:
         break
 
+    # Запускаем поток для распознавания лиц
     if CheckFlag:
-        counter = 0
-        print(f"Thread Started !{imageCounter}")
-        Thread(target=checkFace, args=(frame.copy(), )).start()
+        Thread(target=checkFaces, args=(frame.copy(),)).start()
         CheckFlag = False
 
-    if faceMatch:
-        frame = cv.putText(img=frame,
-            org=(0, 690) ,text="Face Match",  color=(0, 0, 255),
-            fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=3, fontScale=1.5)
+    current_time = time.time()
 
-        frame = cv.rectangle(frame, (0,698), (300,698), color=(0 , 0, 255), thickness=2)
+    # ------------------------------
+    # Известные лица
+    # ------------------------------
+    if faceResults:
+        unknown_detected = False
+        unknown_start_time = None
 
+        for face in faceResults:
+            name, rect = face
+            x, y, w, h = rect['x'], rect['y'], rect['w'], rect['h']
 
-        x = "img1"
-        startPoint = (FaceData[x]['x'], FaceData[x]['y'],)
-        endPoint = (FaceData[x]['x']+FaceData[x]['w'], FaceData[x]['y']+FaceData[x]['h'],)
-        
-        # draw a rectangle around the face in the frame
-        frame = cv.rectangle(frame, startPoint, endPoint, color=(0 , 255, 0), thickness=3)
+            # rectangle вокруг лица
+            cv.rectangle(frame, (x, y), (x+w, y+h), (0, 255, 0), 2)
+            cv.putText(frame, name, (x, y-10), cv.FONT_HERSHEY_DUPLEX, 0.8, (0, 0, 255), 2)
+            cv.putText(frame, f"x:{x},y:{y}", (x, y+h+20), cv.FONT_HERSHEY_DUPLEX, 0.5, (255, 0, 0), 1)
 
-        # add person name to frame
-        frame = cv.putText(img=frame,
-            org=(endPoint[0]-100, endPoint[1]+20), text=sourceName,
-            color=(0, 0, 255), fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=2, fontScale=0.6)
+            # ------------------------------
+            # Логика 5 секунд для известного лица
+            # ------------------------------
+            if name not in known_face_timer:
+                known_face_timer[name] = current_time
+            else:
+                if current_time - known_face_timer[name] >= 5:
+                    print(f"Welcome, {name}!")
+                    cv.putText(frame, f"Welcome, {name}!", (50, 300),
+                               cv.FONT_HERSHEY_DUPLEX, 2, (0, 255, 0), 3)
+                    cv.imshow("Multi Face Recognition", frame)
+                    cv.waitKey(3000)
+                    cap.release()
+                    cv.destroyAllWindows()
+                    exit(0)
 
-        frame = cv.putText(img=frame,
-            org=(endPoint[0]-100, endPoint[1]+40), text=f"x:{startPoint[0]},y:{startPoint[1]}",
-            color=(0, 0, 255), fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=1, fontScale=0.6)
+        # Удаляем таймеры для лиц, которых больше нет в кадре
+        for k in list(known_face_timer.keys()):
+            if k not in [f[0] for f in faceResults]:
+                del known_face_timer[k]
 
+        cv.putText(frame, "Face Match", (0, 690), cv.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 255), 3)
+        cv.rectangle(frame, (0,698), (300,698), color=(0,0,255), thickness=2)
 
+    # ------------------------------
+    # Неизвестные лица
+    # ------------------------------
     else:
-        frame = cv.putText(img=frame,
-            org =(0, 690) , text="No Match", color=(0, 255, 0), 
-            fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=3, fontScale=1.5)
-        frame = cv.rectangle(frame, (0,698), (225, 698), color=(0 , 255, 0), thickness=2)
+        cv.putText(frame, "Unknown Face!", (0, 690), cv.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 255), 3)
 
-    frame = cv.putText(img=frame,
-        org=(0, 715), text=f"{datetime.datetime.utcnow()}", color=(0, 0, 255),
-        fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=1, fontScale=0.6)
+        if not unknown_detected:
+            unknown_detected = True
+            unknown_start_time = current_time
+        else:
+            if current_time - unknown_start_time >= 5:
+                timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                filename = f"Unknown_{timestamp}.png"
+                cv.imwrite(filename, frame)
+                print(f"[ALERT] Unknown face captured: {filename}")
 
+                # Сигнал тревоги (звук)
+                Thread(target=playsound, args=("Alarm.wav",), daemon=True).start()
 
-    # FPS
+                # Отправка email
+                Thread(target=send_email_alert, args=(filename,), daemon=True).start()
+
+                # Сбрасываем таймер
+                unknown_start_time = current_time
+
+    # ------------------------------
+    # Отображение времени и FPS
+    # ------------------------------
+    cv.putText(frame, f"{datetime.datetime.utcnow()}", (0, 715), cv.FONT_HERSHEY_DUPLEX, 0.6, (0,0,255), 1)
+
     imageCounter += 1
-    now = time.time()
-    if now - timer > 1:
-        FPS = imageCounter / 1
+    if current_time - timer > 1:
+        FPS = imageCounter / (current_time - timer)
         imageCounter = 0
-        timer = time.time()
-    
-    frame = cv.putText(img=frame,
-        org=(0, 20), text=f"FPS:{FPS}",
-        color=(0, 0, 255), fontFace=cv.FONT_HERSHEY_DUPLEX, thickness=1, fontScale=0.6)
+        timer = current_time
+    cv.putText(frame, f"FPS:{FPS:.1f}", (0, 20), cv.FONT_HERSHEY_DUPLEX, 0.6, (0,0,255), 1)
 
+    # resize frame for display
     frame = cv.resize(frame, (920, 640))
-    cv.imshow("video", frame)
-    
-    
+    cv.imshow("Multi Face Recognition", frame)
+
     if cv.waitKey(1) & 0xFF == ord('q'):
         break
 
-
+# ------------------------------
+# Clean up
+# ------------------------------
 cap.release()
 cv.destroyAllWindows()
-
